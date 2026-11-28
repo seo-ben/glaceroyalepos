@@ -53,14 +53,40 @@ class OrderController extends Controller
                   ->orWhereRaw('LOWER(customer_phone) LIKE ?', [$term])
                   ->orWhereRaw('LOWER(server_name) LIKE ?',   [$term]);
             });
-        } else {
-            $date = $request->date ?: now()->format('Y-m-d');
+        } elseif ($request->filled('date')) {
+            $date = $request->date;
             // Business day window: 06:00 -> 05:59:59 next day for the given date
             $start = Carbon::parse($date)->setTime(6, 0, 0);
             $end = (clone $start)->addDay()->setTime(5, 59, 59);
 
             $query->whereBetween('created_at', [$start, $end])
                 ->when($request->status,   fn($q) => $q->where('status',   $request->status))
+                ->when($request->table_id, fn($q) => $q->where('table_id', $request->table_id))
+                ->when(
+                    $request->type && $request->type !== 'cakes',
+                    fn($q) => $q->where('type', $request->type)
+                );
+        } else {
+            // Par défaut sans date : afficher les commandes des caisses ouvertes + les commandes encore en cours
+            $openQuery = \App\Models\CashSession::where('restaurant_id', $user->restaurant_id)->whereNull('closed_at');
+            if (!$user->isManager()) {
+                $openQuery->where('user_id', $user->id);
+            }
+            $earliestOpen = $openQuery->min('opened_at');
+
+            if ($earliestOpen) {
+                $query->where(function ($q) use ($earliestOpen) {
+                    $q->where('created_at', '>=', $earliestOpen)
+                      ->orWhere('paid_at', '>=', $earliestOpen)
+                      ->orWhereNotIn('status', ['paid', 'cancelled']);
+                });
+            } else {
+                $start = Carbon::today()->setTime(6, 0, 0);
+                $end = (clone $start)->addDay()->setTime(5, 59, 59);
+                $query->whereBetween('created_at', [$start, $end]);
+            }
+
+            $query->when($request->status,   fn($q) => $q->where('status',   $request->status))
                 ->when($request->table_id, fn($q) => $q->where('table_id', $request->table_id))
                 ->when(
                     $request->type && $request->type !== 'cakes',

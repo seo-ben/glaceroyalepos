@@ -35,17 +35,45 @@ class ReportController extends Controller
         return $query->where($column, $register);
     }
 
+    private function resolveCashSessionScope(Request $request, int $restaurantId): ?array
+    {
+        $raw = $request->input('cash_session_id');
+        if ($raw === null || $raw === '' || $raw === 'all') {
+            return null;
+        }
+
+        $session = \App\Models\CashSession::with('user:id,first_name,last_name')
+            ->where('restaurant_id', $restaurantId)
+            ->findOrFail((int) $raw);
+
+        $orderIds = Payment::where('cash_session_id', $session->id)
+            ->whereNotNull('order_id')
+            ->distinct('order_id')
+            ->pluck('order_id')
+            ->toArray();
+
+        return [
+            'session'   => $session,
+            'order_ids' => $orderIds,
+        ];
+    }
+
     public function sales(Request $request)
     {
-        $request->validate(['from' => 'required|date', 'to' => 'required|date|after_or_equal:from']);
+        $request->validate(['from' => 'nullable|date', 'to' => 'nullable|date']);
         $hasRegister = \App\Support\RegisterSchema::ensureColumns();
         $registerFilter = $hasRegister ? $this->parseRegisterFilter($request) : null;
         $restaurantId = $request->user()->restaurant_id;
-        $from = Carbon::parse($request->from)->setTime(6, 0, 0);
-        $to_with_time = Carbon::parse($request->to)->addDay()->setTime(5, 59, 59);
+        $sessionScope = $this->resolveCashSessionScope($request, $restaurantId);
+        $from = Carbon::parse($request->from ?? today()->toDateString())->setTime(6, 0, 0);
+        $to_with_time = Carbon::parse($request->to ?? $request->from ?? today()->toDateString())->addDay()->setTime(5, 59, 59);
 
-        $summaryQuery = Order::where('restaurant_id', $restaurantId)->where('status', 'paid')
-            ->whereBetween('paid_at', [$from, $to_with_time]);
+        $summaryQuery = Order::where('restaurant_id', $restaurantId)->where('status', 'paid');
+        if ($sessionScope) {
+            $summaryQuery->whereIn('id', $sessionScope['order_ids'] ?: [-1]);
+        } else {
+            $summaryQuery->whereBetween('paid_at', [$from, $to_with_time]);
+        }
         $this->applyRegisterFilter($summaryQuery, $registerFilter);
 
         $summary = $summaryQuery
@@ -60,8 +88,12 @@ class ReportController extends Controller
         // Ajouter le CA des gâteaux/divers au résumé
         $cakeQuery = \App\Models\Payment::whereHas('cakeOrder', function($q) use ($restaurantId) {
                 $q->where('restaurant_id', $restaurantId);
-            })
-            ->whereBetween('created_at', [$from, $to_with_time]);
+            });
+        if ($sessionScope) {
+            $cakeQuery->where('cash_session_id', $sessionScope['session']->id);
+        } else {
+            $cakeQuery->whereBetween('created_at', [$from, $to_with_time]);
+        }
         $this->applyRegisterFilter($cakeQuery, $registerFilter);
         $cakeRevenue = (clone $cakeQuery)->sum('amount');
         
@@ -78,8 +110,12 @@ class ReportController extends Controller
         $dateField = DB::getDriverName() === 'sqlite' ? "strftime('%Y-%m-%d', datetime(paid_at, '-6 hours'))" : 'DATE(DATE_SUB(paid_at, INTERVAL 6 HOUR))';
         $paymentDateField = DB::getDriverName() === 'sqlite' ? "strftime('%Y-%m-%d', datetime(created_at, '-6 hours'))" : 'DATE(DATE_SUB(created_at, INTERVAL 6 HOUR))';
 
-        $byDayQuery = Order::where('restaurant_id', $restaurantId)->where('status', 'paid')
-            ->whereBetween('paid_at', [$from, $to_with_time]);
+        $byDayQuery = Order::where('restaurant_id', $restaurantId)->where('status', 'paid');
+        if ($sessionScope) {
+            $byDayQuery->whereIn('id', $sessionScope['order_ids'] ?: [-1]);
+        } else {
+            $byDayQuery->whereBetween('paid_at', [$from, $to_with_time]);
+        }
         $this->applyRegisterFilter($byDayQuery, $registerFilter);
         $byDay = $byDayQuery
             ->selectRaw("$dateField as date, COUNT(*) as orders, SUM(total) as revenue")
@@ -88,8 +124,12 @@ class ReportController extends Controller
         // Ajouter les gâteaux par jour
         $cakeByDayQuery = \App\Models\Payment::whereHas('cakeOrder', function($q) use ($restaurantId) {
                 $q->where('restaurant_id', $restaurantId);
-            })
-            ->whereBetween('created_at', [$from, $to_with_time]);
+            });
+        if ($sessionScope) {
+            $cakeByDayQuery->where('cash_session_id', $sessionScope['session']->id);
+        } else {
+            $cakeByDayQuery->whereBetween('created_at', [$from, $to_with_time]);
+        }
         $this->applyRegisterFilter($cakeByDayQuery, $registerFilter);
         $cakeByDay = $cakeByDayQuery
             ->selectRaw("$paymentDateField as date, COUNT(DISTINCT cake_order_id) as orders, SUM(amount) as revenue")
@@ -116,8 +156,12 @@ class ReportController extends Controller
         $byMethodQuery = Payment::where(function ($q) use ($restaurantId) {
             $q->whereHas('order', fn($q) => $q->where('restaurant_id', $restaurantId))
                 ->orWhereHas('cakeOrder', fn($q) => $q->where('restaurant_id', $restaurantId));
-        })
-            ->whereBetween('created_at', [$from, $to_with_time]);
+        });
+        if ($sessionScope) {
+            $byMethodQuery->where('cash_session_id', $sessionScope['session']->id);
+        } else {
+            $byMethodQuery->whereBetween('created_at', [$from, $to_with_time]);
+        }
         $this->applyRegisterFilter($byMethodQuery, $registerFilter);
         $byMethod = $byMethodQuery
             ->selectRaw('method, SUM(amount) as total, COUNT(*) as count')->groupBy('method')->get();
@@ -126,8 +170,12 @@ class ReportController extends Controller
         $byRegister = [];
         $totalBothRegisters = 0;
         foreach ([1, 2] as $regNum) {
-            $regOrderQuery = Order::where('restaurant_id', $restaurantId)->where('status', 'paid')
-                ->whereBetween('paid_at', [$from, $to_with_time]);
+            $regOrderQuery = Order::where('restaurant_id', $restaurantId)->where('status', 'paid');
+            if ($sessionScope) {
+                $regOrderQuery->whereIn('id', $sessionScope['order_ids'] ?: [-1]);
+            } else {
+                $regOrderQuery->whereBetween('paid_at', [$from, $to_with_time]);
+            }
             if ($hasRegister) {
                 $this->applyRegisterFilter($regOrderQuery, $regNum);
             } elseif ($regNum === 2) {
@@ -135,8 +183,12 @@ class ReportController extends Controller
             }
             $regOrders = $regOrderQuery->selectRaw('COUNT(*) as orders_count, SUM(total) as revenue, SUM(covers) as total_covers')->first();
 
-            $regCakeQuery = \App\Models\Payment::whereHas('cakeOrder', fn($q) => $q->where('restaurant_id', $restaurantId))
-                ->whereBetween('created_at', [$from, $to_with_time]);
+            $regCakeQuery = \App\Models\Payment::whereHas('cakeOrder', fn($q) => $q->where('restaurant_id', $restaurantId));
+            if ($sessionScope) {
+                $regCakeQuery->where('cash_session_id', $sessionScope['session']->id);
+            } else {
+                $regCakeQuery->whereBetween('created_at', [$from, $to_with_time]);
+            }
             if ($hasRegister) {
                 $this->applyRegisterFilter($regCakeQuery, $regNum);
             } elseif ($regNum === 2) {
@@ -176,18 +228,54 @@ class ReportController extends Controller
 
     public function topProducts(Request $request)
     {
-        $request->validate(['from' => 'required|date', 'to' => 'required|date', 'limit' => 'integer|min:5|max:50', 'destination' => 'nullable|string']);
+        $request->validate(['from' => 'nullable|date', 'to' => 'nullable|date', 'limit' => 'integer|min:5|max:50', 'destination' => 'nullable|string']);
         $hasRegister = \App\Support\RegisterSchema::ensureColumns();
         $registerFilter = $hasRegister ? $this->parseRegisterFilter($request) : null;
         $restaurantId = $request->user()->restaurant_id;
-        $from = Carbon::parse($request->from)->setTime(6, 0, 0);
-        $to_with_time = Carbon::parse($request->to)->addDay()->setTime(5, 59, 59);
+
+        if ($request->boolean('active_sessions')) {
+            $openSessionIds = \App\Models\CashSession::where('restaurant_id', $restaurantId)
+                ->whereNull('closed_at')
+                ->pluck('id');
+            $paidOrderIds = $openSessionIds->isNotEmpty()
+                ? Payment::whereIn('cash_session_id', $openSessionIds)->whereNotNull('order_id')->distinct('order_id')->pluck('order_id')
+                : collect();
+
+            $products = OrderItem::with('product:id,name,image')
+                ->join('products', 'order_items.product_id', '=', 'products.id')
+                ->join('categories', 'products.category_id', '=', 'categories.id')
+                ->whereIn('order_items.order_id', $paidOrderIds->isNotEmpty() ? $paidOrderIds : [-1])
+                ->whereNotIn('order_items.status', ['cancelled'])
+                ->when($request->destination && $request->destination !== 'all', function ($q) use ($request) {
+                    if ($request->destination === 'kitchen') {
+                        $q->whereIn('categories.destination', ['kitchen', 'pizza']);
+                    } else {
+                        $q->where('categories.destination', $request->destination);
+                    }
+                })
+                ->selectRaw('order_items.product_id, products.name, SUM(order_items.quantity) as total_qty, SUM(order_items.subtotal) as total_revenue')
+                ->groupBy('order_items.product_id', 'products.name')
+                ->orderByDesc('total_qty')
+                ->limit($request->limit ?? 20)
+                ->get();
+
+            return response()->json($products);
+        }
+
+        $sessionScope = $this->resolveCashSessionScope($request, $restaurantId);
+        $from = Carbon::parse($request->from ?? now())->setTime(6, 0, 0);
+        $to_with_time = Carbon::parse($request->to ?? $request->from ?? now())->addDay()->setTime(5, 59, 59);
 
         $products = OrderItem::with('product:id,name,image')
             ->join('products', 'order_items.product_id', '=', 'products.id')
             ->join('categories', 'products.category_id', '=', 'categories.id')
-            ->whereHas('order', function ($q) use ($restaurantId, $from, $to_with_time, $registerFilter) {
-                $q->where('restaurant_id', $restaurantId)->where('status', 'paid')->whereBetween('paid_at', [$from, $to_with_time]);
+            ->whereHas('order', function ($q) use ($restaurantId, $from, $to_with_time, $registerFilter, $sessionScope) {
+                $q->where('restaurant_id', $restaurantId)->where('status', 'paid');
+                if ($sessionScope) {
+                    $q->whereIn('id', $sessionScope['order_ids'] ?: [-1]);
+                } else {
+                    $q->whereBetween('paid_at', [$from, $to_with_time]);
+                }
                 $this->applyRegisterFilter($q, $registerFilter);
             })
             ->whereNotIn('order_items.status', ['cancelled'])
@@ -199,8 +287,12 @@ class ReportController extends Controller
         if (!$request->destination || $request->destination === 'gateaux') {
             $cakesQuery = \App\Models\Payment::whereHas('cakeOrder', function($q) use ($restaurantId) {
                     $q->where('restaurant_id', $restaurantId);
-                })
-                ->whereBetween('created_at', [$from, $to_with_time]);
+                });
+            if ($sessionScope) {
+                $cakesQuery->where('cash_session_id', $sessionScope['session']->id);
+            } else {
+                $cakesQuery->whereBetween('created_at', [$from, $to_with_time]);
+            }
             $this->applyRegisterFilter($cakesQuery, $registerFilter);
             $cakes = $cakesQuery
                 ->with('cakeOrder')
@@ -228,15 +320,20 @@ class ReportController extends Controller
 
     public function byWaiter(Request $request)
     {
-        $request->validate(['from' => 'required|date', 'to' => 'required|date']);
+        $request->validate(['from' => 'nullable|date', 'to' => 'nullable|date']);
         $hasRegister = \App\Support\RegisterSchema::ensureColumns();
         $registerFilter = $hasRegister ? $this->parseRegisterFilter($request) : null;
         $restaurantId = $request->user()->restaurant_id;
-        $from = Carbon::parse($request->from)->setTime(6, 0, 0);
-        $to_with_time = Carbon::parse($request->to)->addDay()->setTime(5, 59, 59);
+        $sessionScope = $this->resolveCashSessionScope($request, $restaurantId);
+        $from = Carbon::parse($request->from ?? today()->toDateString())->setTime(6, 0, 0);
+        $to_with_time = Carbon::parse($request->to ?? $request->from ?? today()->toDateString())->addDay()->setTime(5, 59, 59);
 
-        $waiterQuery = Order::with('waiter:id,first_name,last_name')->where('restaurant_id', $restaurantId)->where('status', 'paid')
-            ->whereBetween('paid_at', [$from, $to_with_time]);
+        $waiterQuery = Order::with('waiter:id,first_name,last_name')->where('restaurant_id', $restaurantId)->where('status', 'paid');
+        if ($sessionScope) {
+            $waiterQuery->whereIn('id', $sessionScope['order_ids'] ?: [-1]);
+        } else {
+            $waiterQuery->whereBetween('paid_at', [$from, $to_with_time]);
+        }
         $this->applyRegisterFilter($waiterQuery, $registerFilter);
 
         $data = $waiterQuery
@@ -289,15 +386,22 @@ class ReportController extends Controller
         $fromDate = $request->from ?? $request->date ?? today()->toDateString();
         $toDate = $request->to ?? $fromDate;
         $restaurantId = $request->user()->restaurant_id;
+        $sessionScope = $this->resolveCashSessionScope($request, $restaurantId);
         $start = Carbon::parse($fromDate)->setTime(6, 0, 0);
         $end = Carbon::parse($toDate)->addDay()->setTime(5, 59, 59);
 
-        $sessions = \App\Models\CashSession::with('user:id,first_name,last_name')->where('restaurant_id', $restaurantId)->whereBetween('opened_at', [$start, $end])->get();
+        $sessions = $sessionScope
+            ? collect([$sessionScope['session']])
+            : \App\Models\CashSession::with('user:id,first_name,last_name')->where('restaurant_id', $restaurantId)->whereBetween('opened_at', [$start, $end])->get();
         $paymentsQuery = Payment::where(function ($q) use ($restaurantId) {
             $q->whereHas('order', fn($q) => $q->where('restaurant_id', $restaurantId))
                 ->orWhereHas('cakeOrder', fn($q) => $q->where('restaurant_id', $restaurantId));
-        })
-            ->whereBetween('created_at', [$start, $end]);
+        });
+        if ($sessionScope) {
+            $paymentsQuery->where('cash_session_id', $sessionScope['session']->id);
+        } else {
+            $paymentsQuery->whereBetween('created_at', [$start, $end]);
+        }
         $this->applyRegisterFilter($paymentsQuery, $registerFilter);
         $payments = $paymentsQuery
             ->selectRaw('method, SUM(amount) as total, COUNT(*) as count')->groupBy('method')->get();
@@ -309,82 +413,83 @@ class ReportController extends Controller
     {
         $restaurantId = $request->user()->restaurant_id;
 
-        // Business day: from 06:00 of the date to 05:59:59 next day
-        $start = Carbon::today()->setTime(6, 0, 0);
-        $end = (clone $start)->addDay()->setTime(5, 59, 59);
+        // Basé sur les caisses actuellement ouvertes (ne coupe pas à 00h ni à 06h tant que la caisse reste ouverte)
+        $openSessions = \App\Models\CashSession::where('restaurant_id', $restaurantId)
+            ->whereNull('closed_at')
+            ->get();
+        $openSessionIds = $openSessions->pluck('id');
 
-        $revenueToday = Payment::where(function ($q) use ($restaurantId) {
-            $q->whereHas('order', fn($q) => $q->where('restaurant_id', $restaurantId))
-                ->orWhereHas('cakeOrder', fn($q) => $q->where('restaurant_id', $restaurantId));
-        })
-            ->whereBetween('created_at', [$start, $end])
-            ->sum('amount');
+        if ($openSessionIds->isNotEmpty()) {
+            $revenueToday = (float) Payment::whereIn('cash_session_id', $openSessionIds)->sum('amount');
+            $paidOrderIds = Payment::whereIn('cash_session_id', $openSessionIds)
+                ->whereNotNull('order_id')
+                ->distinct('order_id')
+                ->pluck('order_id');
+            $ordersTodayCount = $paidOrderIds->count();
+            $cakeOrdersTodayCount = Payment::whereIn('cash_session_id', $openSessionIds)
+                ->whereNotNull('cake_order_id')
+                ->distinct('cake_order_id')
+                ->count('cake_order_id');
 
-        $ordersTodayCount = Order::where('restaurant_id', $restaurantId)->where('status', 'paid')->whereBetween('paid_at', [$start, $end])->count();
-        $cakeOrdersTodayCount = Payment::whereHas('cakeOrder', fn($q) => $q->where('restaurant_id', $restaurantId))
-            ->whereBetween('created_at', [$start, $end])
-            ->distinct('cake_order_id')
-            ->count();
-        
-        $totalOrdersCount = $ordersTodayCount + $cakeOrdersTodayCount;
-        $coversToday = Order::where('restaurant_id', $restaurantId)->where('status', 'paid')->whereBetween('paid_at', [$start, $end])->sum('covers');
-        
-        $avgTicket = $totalOrdersCount > 0 ? $revenueToday / $totalOrdersCount : 0;
+            $totalOrdersCount = $ordersTodayCount + $cakeOrdersTodayCount;
+            $coversToday = $paidOrderIds->isNotEmpty()
+                ? (int) Order::whereIn('id', $paidOrderIds)->sum('covers')
+                : 0;
+            $avgTicket = $totalOrdersCount > 0 ? $revenueToday / $totalOrdersCount : 0;
+
+            $byDestination = $paidOrderIds->isNotEmpty()
+                ? OrderItem::join('products', 'order_items.product_id', '=', 'products.id')
+                    ->join('categories', 'products.category_id', '=', 'categories.id')
+                    ->whereIn('order_items.order_id', $paidOrderIds)
+                    ->whereNotIn('order_items.status', ['cancelled'])
+                    ->whereNull('order_items.deleted_at')
+                    ->selectRaw('categories.destination, SUM(order_items.subtotal) as revenue')
+                    ->groupBy('categories.destination')
+                    ->get()
+                    ->pluck('revenue', 'destination')
+                : collect();
+
+            $cakeRevenueToday = (float) Payment::whereIn('cash_session_id', $openSessionIds)
+                ->whereNotNull('cake_order_id')
+                ->sum('amount');
+
+            if ($cakeRevenueToday > 0) {
+                $byDestination['gateaux'] = $cakeRevenueToday;
+            }
+
+            $hourField = DB::getDriverName() === 'sqlite' ? 'strftime("%H", created_at)' : 'HOUR(created_at)';
+            $hourlySales = Payment::whereIn('cash_session_id', $openSessionIds)
+                ->selectRaw("$hourField as hour, SUM(amount) as revenue")
+                ->groupBy('hour')
+                ->orderBy('hour')
+                ->get()
+                ->keyBy('hour');
+        } else {
+            $revenueToday = 0.0;
+            $totalOrdersCount = 0;
+            $coversToday = 0;
+            $avgTicket = 0.0;
+            $byDestination = collect();
+            $hourlySales = collect();
+        }
 
         $tablesStats = \App\Models\Table::whereHas('floor', fn($q) => $q->where('restaurant_id', $restaurantId))
             ->selectRaw("status, COUNT(*) as count")->groupBy('status')->get()->keyBy('status');
 
-        // Yesterday business-day window
-        $yesterdayStart = (clone $start)->subDay();
-        $yesterdayEnd = (clone $end)->subDay();
-
-        $yesterdayRevenue = Payment::where(function ($q) use ($restaurantId) {
-            $q->whereHas('order', fn($q) => $q->where('restaurant_id', $restaurantId))
-                ->orWhereHas('cakeOrder', fn($q) => $q->where('restaurant_id', $restaurantId));
-        })
-            ->whereBetween('created_at', [$yesterdayStart, $yesterdayEnd])
-            ->sum('amount');
-
-        $growth = $yesterdayRevenue > 0 ? (($revenueToday - $yesterdayRevenue) / $yesterdayRevenue) * 100 : 0;
+        $lastClosedSession = \App\Models\CashSession::where('restaurant_id', $restaurantId)
+            ->whereNotNull('closed_at')
+            ->latest('closed_at')
+            ->first();
+        $previousRevenue = $lastClosedSession
+            ? (float) Payment::where('cash_session_id', $lastClosedSession->id)->sum('amount')
+            : 0.0;
+        $growth = $previousRevenue > 0 ? (($revenueToday - $previousRevenue) / $previousRevenue) * 100 : 0;
 
         $pendingRevenue = Order::where('restaurant_id', $restaurantId)->whereIn('status', ['open', 'sent_to_kitchen', 'partially_served', 'served'])->sum('total');
         $activeOrders = Order::where('restaurant_id', $restaurantId)->whereIn('status', ['open', 'sent_to_kitchen', 'partially_served', 'served'])->count();
 
-        // NOUVEAU: Ventes par destination (Cuisine, Bar, Pizza, Gateaux) pour aujourd'hui
-        $byDestination = OrderItem::join('products', 'order_items.product_id', '=', 'products.id')
-            ->join('categories', 'products.category_id', '=', 'categories.id')
-            ->whereHas('order', fn($q) => $q->where('restaurant_id', $restaurantId)->where('status', 'paid')->whereBetween('paid_at', [$start, $end]))
-            ->whereNull('order_items.deleted_at')
-            ->selectRaw('categories.destination, SUM(order_items.subtotal) as revenue')
-            ->groupBy('categories.destination')
-            ->get()
-            ->pluck('revenue', 'destination');
-        
-        $cakeRevenueToday = Payment::whereHas('cakeOrder', fn($q) => $q->where('restaurant_id', $restaurantId))
-            ->whereBetween('created_at', [$start, $end])
-            ->sum('amount');
-        
-        if ($cakeRevenueToday > 0) {
-            $byDestination['gateaux'] = (float)$cakeRevenueToday;
-        }
-
-        // Ventes horaires pour le graphique (Inclure les paiements de gâteaux)
-        $hourField = DB::getDriverName() === 'sqlite' ? 'strftime("%H", created_at)' : 'HOUR(created_at)';
-
-        $hourlySales = Payment::where(function ($q) use ($restaurantId) {
-            $q->whereHas('order', fn($q) => $q->where('restaurant_id', $restaurantId))
-                ->orWhereHas('cakeOrder', fn($q) => $q->where('restaurant_id', $restaurantId));
-        })
-            ->whereBetween('created_at', [$start, $end])
-            ->selectRaw("$hourField as hour, SUM(amount) as revenue")
-            ->groupBy('hour')
-            ->orderBy('hour')
-            ->get()
-            ->keyBy('hour');
-
-        // Formater pour toutes les heures de service (ex: 8h à 23h)
+        // Graphique sur 24h (06h -> 05h)
         $chartData = [];
-        // Build chart for business day hours: 06 -> 05 (24h range)
         for ($i = 6; $i <= 29; $i++) {
             $h = $i % 24;
             $key = str_pad($h, 2, '0', STR_PAD_LEFT);
@@ -405,6 +510,7 @@ class ReportController extends Controller
             'tables'          => $tablesStats,
             'by_destination'  => $byDestination,
             'hourly_sales'    => $chartData,
+            'open_sessions_count' => $openSessions->count(),
         ]);
     }
 
@@ -420,15 +526,23 @@ class ReportController extends Controller
         $registerFilter = $hasRegister ? $this->parseRegisterFilter($request) : null;
         $date = $request->date ?? today()->toDateString();
         $restaurantId = $request->user()->restaurant_id;
+        $sessionScope = $this->resolveCashSessionScope($request, $restaurantId);
         $start = Carbon::parse($date)->setTime(6, 0, 0);
         $end = (clone $start)->addDay()->setTime(5, 59, 59);
 
-        $allItemsUnfiltered = OrderItem::query()
+        $allItemsQuery = OrderItem::query()
             ->join('orders', 'order_items.order_id', '=', 'orders.id')
             ->where('orders.restaurant_id', $restaurantId)
             ->whereNotIn('orders.status', ['cancelled'])
-            ->whereBetween('orders.created_at', [$start, $end])
-            ->whereNull('order_items.deleted_at')
+            ->whereNull('order_items.deleted_at');
+
+        if ($sessionScope) {
+            $allItemsQuery->whereIn('orders.id', $sessionScope['order_ids'] ?: [-1]);
+        } else {
+            $allItemsQuery->whereBetween('orders.created_at', [$start, $end]);
+        }
+
+        $allItemsUnfiltered = $allItemsQuery
             ->select('order_items.*')
             ->with(['order', 'product.category'])
             ->get();
