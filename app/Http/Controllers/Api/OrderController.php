@@ -424,6 +424,7 @@ class OrderController extends Controller
         $request->validate([
             'item_ids'   => 'nullable|array',
             'item_ids.*' => 'exists:order_items,id',
+            'resend'     => 'nullable|boolean',
         ]);
 
         abort_if(in_array($order->status, ['paid', 'cancelled']), 422, 'Commande déjà finalisée.');
@@ -437,9 +438,37 @@ class OrderController extends Controller
         $sentItemIds = $items->pluck('id')->toArray();
 
         if ($items->isEmpty()) {
+            if ($request->boolean('resend')) {
+                $resendIds = $order->items()
+                    ->whereNotIn('status', ['cancelled'])
+                    ->when($request->item_ids, fn ($q) => $q->whereIn('id', $request->item_ids))
+                    ->pluck('id')
+                    ->toArray();
+
+                $tickets = [];
+                foreach (['kitchen', 'bar', 'pizza'] as $dest) {
+                    $html = $ticketService->kitchenTicketHtml($order, $dest, $resendIds);
+                    if ($html) {
+                        $tickets[] = ['destination' => $dest, 'html' => $html];
+                    }
+                }
+
+                $order->logActivity(
+                    'resent_to_kitchen',
+                    count($resendIds) . " article(s) renvoyé(s) en cuisine (réimpression)",
+                    ['item_ids' => $resendIds]
+                );
+
+                return response()->json([
+                    'message' => 'Bon renvoyé en cuisine.',
+                    'tickets' => $tickets,
+                ]);
+            }
+
             return response()->json([
-                'message' => 'Tous les articles sont déjà en cuisine.',
-                'tickets' => [],
+                'message'      => 'Tous les articles sont déjà en cuisine.',
+                'already_sent' => true,
+                'tickets'      => [],
             ]);
         }
 
