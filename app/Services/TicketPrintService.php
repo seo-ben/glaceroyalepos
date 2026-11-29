@@ -192,11 +192,9 @@ class TicketPrintService
                 })->map(function($grouped) {
                     $first = $grouped->first();
                     $totalQty = $grouped->sum('quantity');
-                    $lineTotal = $grouped->sum(function ($it) {
-                        $extras = $it->modifiers ? $it->modifiers->sum('extra_price') : 0;
-                        return (((float) $it->unit_price) + (float) $extras) * ((float) $it->quantity);
-                    });
-                    $priceStr = number_format($lineTotal, 0, ',', '') . 'f';
+                    $extras = $first->modifiers ? (float) $first->modifiers->sum('extra_price') : 0.0;
+                    $unitPrice = (float) ($first->unit_price ?? $first->product?->price ?? 0) + $extras;
+                    $priceStr = number_format($unitPrice, 0, ',', '') . 'f';
                     $modHtml = ($first->modifiers && $first->modifiers->count() > 0)
                         ? "<div style='font-size: 10px; font-weight: bold; margin-left: 8px; color: #333;'>" . 
                             $first->modifiers->map(fn($m) => "• " . strtoupper($m->modifier?->name ?? 'OPTION'))->implode('<br>') . 
