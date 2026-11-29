@@ -192,24 +192,29 @@ class TicketPrintService
                 })->map(function($grouped) {
                     $first = $grouped->first();
                     $totalQty = $grouped->sum('quantity');
+                    $lineTotal = $grouped->sum(function ($it) {
+                        $extras = $it->modifiers ? $it->modifiers->sum('extra_price') : 0;
+                        return (((float) $it->unit_price) + (float) $extras) * ((float) $it->quantity);
+                    });
+                    $priceStr = number_format($lineTotal, 0, ',', '') . 'f';
                     $modHtml = ($first->modifiers && $first->modifiers->count() > 0)
-                        ? "<div style='font-size: 11px; font-weight: bold; margin-left: 10px; color: #333;'>" . 
+                        ? "<div style='font-size: 10px; font-weight: bold; margin-left: 8px; color: #333;'>" . 
                             $first->modifiers->map(fn($m) => "• " . strtoupper($m->modifier?->name ?? 'OPTION'))->implode('<br>') . 
                           "</div>"
                         : "";
-                    $notesHtml = $first->notes ? "<div style='font-size: 10px; font-weight: bold; font-style: italic; color: #666; margin-top: 2px;'>* {$first->notes}</div>" : "";
+                    $notesHtml = $first->notes ? "<div style='font-size: 10px; font-weight: bold; font-style: italic; color: #666; margin-top: 1px;'>* {$first->notes}</div>" : "";
                     $takeawayHtml = $first->is_takeaway ? "<span style='color: #000; background: #eee; padding: 0 4px; margin-left: 5px; border: 1px solid #000;'>[A EMPORTER]</span>" : "";
 
                     return "
                     <tr class='kitem-tr' style='border-bottom: 1px dashed #000;'>
-                        <td style='padding: 6px 0;'>
+                        <td style='padding: 3px 0;'>
                             <div class='kitem' style='display: flex; justify-content: space-between; align-items: baseline;'>
-                                <span style='font-size: 14px; font-weight: bold;'>
+                                <span style='font-size: 12px; font-weight: bold;'>
                                     " . strtoupper($first->product?->name ?? $first->notes ?? 'ARTICLE LIBRE') . "
                                     {$takeawayHtml}
                                 </span>
-                                <span style='flex-grow: 1; border-bottom: 1px dotted #aaa; margin: 0 5px; height: 10px;'></span>
-                                <span style='font-size: 16px; font-weight: 900;'>{$totalQty}</span>
+                                <span style='flex-grow: 1; border-bottom: 1px dotted #aaa; margin: 0 4px; height: 8px;'></span>
+                                <span style='font-size: 12px; font-weight: bold; white-space: nowrap;'>{$totalQty}({$priceStr})</span>
                             </div>
                             {$modHtml}
                             {$notesHtml}
