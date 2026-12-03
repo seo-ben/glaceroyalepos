@@ -108,6 +108,29 @@
             </tbody>
         </table>
 
+        <!-- Ventes par Famille (Nourriture, Glaces, Boissons) -->
+        @if(!empty($familyStats))
+        <h3 style="font-size: 14px; color: #475569; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; margin-bottom: 15px;">RÉPARTITION PAR FAMILLE (NOURRITURE, GLACES, BOISSONS)</h3>
+        <table style="width: 100%; border-collapse: collapse; margin-bottom: 40px; font-size: 13px;">
+            <thead>
+                <tr style="background: #f8fafc; color: #64748b; text-transform: uppercase; font-size: 11px;">
+                    <th style="padding: 12px 15px; text-align: left; border-bottom: 2px solid #e2e8f0;">Famille</th>
+                    <th style="padding: 12px 15px; text-align: center; border-bottom: 2px solid #e2e8f0;">Articles</th>
+                    <th style="padding: 12px 15px; text-align: right; border-bottom: 2px solid #e2e8f0;">Montant</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach($familyStats as $fam)
+                <tr>
+                    <td style="padding: 10px 15px; border-bottom: 1px solid #f1f5f9; font-weight: bold;">{{ $fam['label'] }}</td>
+                    <td style="padding: 10px 15px; border-bottom: 1px solid #f1f5f9; text-align: center;">{{ $fam['qty'] }}</td>
+                    <td style="padding: 10px 15px; border-bottom: 1px solid #f1f5f9; text-align: right; font-weight: bold;">{{ number_format((float)$fam['amount'], 0, ',', ' ') }} FCFA</td>
+                </tr>
+                @endforeach
+            </tbody>
+        </table>
+        @endif
+
         <!-- Ventes par Catégorie -->
         @if(count($categoryStats) > 0)
         <h3 style="font-size: 14px; color: #475569; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; margin-bottom: 15px;">VENTES PAR CATÉGORIE (Cuisine, Bar, Pizza...)</h3>

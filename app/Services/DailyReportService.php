@@ -331,6 +331,30 @@ class DailyReportService
             ->whereNotNull('cake_order_id')
             ->sum('amount');
 
+        // Répartition par 5 familles (Nourriture, Glaces, Boissons alcoolisées, Boissons sucrées, Boissons autres)
+        $familyStats = [
+            'nourriture'           => ['label' => \App\Support\SalesFamilyClassifier::LABELS['nourriture'], 'qty' => 0, 'amount' => 0.0],
+            'glaces'               => ['label' => \App\Support\SalesFamilyClassifier::LABELS['glaces'], 'qty' => 0, 'amount' => 0.0],
+            'boissons_alcoolisees' => ['label' => \App\Support\SalesFamilyClassifier::LABELS['boissons_alcoolisees'], 'qty' => 0, 'amount' => 0.0],
+            'boissons_sucrees'     => ['label' => \App\Support\SalesFamilyClassifier::LABELS['boissons_sucrees'], 'qty' => 0, 'amount' => 0.0],
+            'boissons_autres'      => ['label' => \App\Support\SalesFamilyClassifier::LABELS['boissons_autres'], 'qty' => 0, 'amount' => 0.0],
+        ];
+
+        $sessionOrderItems = \App\Models\OrderItem::with(['product.category', 'modifiers'])
+            ->whereIn('order_id', function ($q) use ($session) {
+                $q->select('order_id')->from('payments')->where('cash_session_id', $session->id)->whereNotNull('order_id');
+            })
+            ->where('status', '!=', 'cancelled')
+            ->get();
+
+        foreach ($sessionOrderItems as $sItem) {
+            $family = \App\Support\SalesFamilyClassifier::classify($sItem);
+            $extras = $sItem->modifiers ? (float) $sItem->modifiers->sum('extra_price') : 0.0;
+            $lineAmount = (((float) $sItem->unit_price) + $extras) * ((float) $sItem->quantity);
+            $familyStats[$family]['qty'] += (int) $sItem->quantity;
+            $familyStats[$family]['amount'] += $lineAmount;
+        }
+
         return [
             'session'            => $session,
             'restaurant'         => $restaurant,
@@ -340,6 +364,7 @@ class DailyReportService
             'totalCredits'       => $newCredits,
             'productStats'       => $productStats,
             'categoryStats'      => $categoryStats,
+            'familyStats'        => $familyStats,
             'totalVat'           => $totalVat,
             'gozem_orders_total' => $gozemOrdersTotal,
             'cake_orders_total'  => $cakeOrdersTotal,
