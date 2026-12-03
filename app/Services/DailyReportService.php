@@ -185,7 +185,8 @@ class DailyReportService
         $pdf->SetFont('Helvetica', '', 10);
         foreach ($data['categoryStats'] as $catStat) {
             if ($pdf->GetY() > 270) $pdf->AddPage();
-            $pdf->Cell(130, 6, utf8_decode("VENTES - " . strtoupper($catStat->category_name)), 'B', 0, 'L');
+            $catLabel = $this->cleanPdfText(mb_strtoupper($catStat->category_name, 'UTF-8'));
+            $pdf->Cell(130, 6, utf8_decode("VENTES - " . $catLabel), 'B', 0, 'L');
             $pdf->SetTextColor(0, 0, 0); 
             $pdf->Cell(50, 6, number_format((float)$catStat->total_amount, 0, ',', ' ') . " FCFA", 'B', 1, 'R');
             $pdf->SetTextColor(0, 0, 0); // Reset
@@ -199,19 +200,25 @@ class DailyReportService
         $pdf->SetTextColor(0, 0, 0); // Reset
         
         $pdf->Ln(5);
-        
-        // 6. QR Code
-        $qrPath = public_path('img/website_qr.png');
-        if (file_exists($qrPath)) {
-            $pdf->Image($qrPath, 90, $pdf->GetY(), 30, 30);
-            $pdf->Ln(32);
-        }
 
         $pdf->SetFont('Helvetica', 'I', 8);
         $pdf->SetTextColor(0, 0, 0);
         $pdf->Cell(0, 6, utf8_decode("Document généré le " . date('d/m/Y à H:i') . " par Omega POS"), 0, 1, 'C');
 
         return $pdf->Output('S');
+    }
+
+    private function cleanPdfText(?string $text): string
+    {
+        if (!$text) {
+            return '';
+        }
+
+        // Supprime les emojis et caractères hors BMP (non supportés par FPDF / ISO-8859-1)
+        $cleaned = preg_replace('/[\x{10000}-\x{10FFFF}\x{2600}-\x{27BF}\x{FE00}-\x{FE0F}\x{200D}]/u', '', $text);
+        $cleaned = str_replace(['œ', 'Œ', '’', '‘', '€'], ['oe', 'OE', "'", "'", 'EUR'], $cleaned);
+
+        return trim(preg_replace('/\s+/', ' ', $cleaned));
     }
 
     /**
