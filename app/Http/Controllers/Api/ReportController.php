@@ -759,4 +759,191 @@ class ReportController extends Controller
             'gozem_vat' => (float) ($gozemTotals->vat ?? 0),
         ]);
     }
+
+    public function dailyBreakdown(Request $request)
+    {
+        return response()->json($this->buildDailyBreakdownData($request));
+    }
+
+    public function dailyBreakdownPdf(Request $request)
+    {
+        $data = $this->buildDailyBreakdownData($request);
+        $restaurant = $request->user()->restaurant;
+
+        $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadView('reports.daily-breakdown-pdf', [
+            'restaurant' => $restaurant,
+            'data'       => $data,
+        ])->setPaper('a4', 'landscape');
+
+        $filename = $data['from'] === $data['to']
+            ? "Rapport_Detail_Jours_{$data['from']}.pdf"
+            : "Rapport_Detail_Jours_{$data['from']}_au_{$data['to']}.pdf";
+
+        return response($pdf->output(), 200)
+            ->header('Content-Type', 'application/pdf')
+            ->header('Content-Disposition', "attachment; filename=\"{$filename}\"");
+    }
+
+    private function buildDailyBreakdownData(Request $request): array
+    {
+        $request->validate([
+            'from'            => 'nullable|date',
+            'to'              => 'nullable|date',
+            'register'        => 'nullable|string',
+            'cash_session_id' => 'nullable|integer',
+        ]);
+
+        $restaurantId = $request->user()->restaurant_id;
+        $hasRegister = \App\Support\RegisterSchema::ensureColumns();
+        $registerFilter = $hasRegister ? $this->parseRegisterFilter($request) : null;
+        $sessionScope = $this->resolveCashSessionScope($request, $restaurantId);
+
+        $from = $request->from ?: now()->subDays(6)->toDateString();
+        $to = $request->to ?: now()->toDateString();
+        if ($from > $to) {
+            [$from, $to] = [$to, $from];
+        }
+
+        $start = Carbon::parse($from)->setTime(6, 0, 0);
+        $end = Carbon::parse($to)->addDay()->setTime(5, 59, 59);
+
+        $ordersQuery = Order::query()
+            ->with(['items.product.category', 'items.modifiers'])
+            ->where('restaurant_id', $restaurantId)
+            ->where('status', 'paid');
+
+        if ($sessionScope) {
+            $ordersQuery->whereIn('id', $sessionScope['order_ids'] ?: [-1]);
+        } else {
+            $ordersQuery->whereBetween('paid_at', [$start, $end]);
+        }
+
+        if ($registerFilter !== null) {
+            $ordersQuery->where('register_number', $registerFilter);
+        }
+
+        $orders = $ordersQuery->orderBy('paid_at')->get();
+
+        // Préparer la map jour par jour
+        $daysMap = [];
+        if (!$sessionScope) {
+            $cursor = Carbon::parse($from);
+            $endCursor = Carbon::parse($to);
+            while ($cursor->lte($endCursor)) {
+                $dKey = $cursor->toDateString();
+                $daysMap[$dKey] = $this->emptyBreakdownDay($dKey, $cursor->format('d/m/Y'));
+                $cursor->addDay();
+            }
+        }
+
+        foreach ($orders as $order) {
+            $paidAt = Carbon::parse($order->paid_at ?? $order->created_at);
+            // Journée commerciale : 00h00 -> 05h59 appartient à la veille
+            $bizDay = $paidAt->hour < 6 ? $paidAt->copy()->subDay()->toDateString() : $paidAt->toDateString();
+
+            if (!isset($daysMap[$bizDay])) {
+                $daysMap[$bizDay] = $this->emptyBreakdownDay($bizDay, Carbon::parse($bizDay)->format('d/m/Y'));
+            }
+
+            $daysMap[$bizDay]['orders_count'] += 1;
+
+            foreach ($order->items as $item) {
+                if ($item->status === 'cancelled') {
+                    continue;
+                }
+                $extras = $item->modifiers ? (float) $item->modifiers->sum('extra_price') : 0.0;
+                $lineTotal = (((float) $item->unit_price) + $extras) * ((float) $item->quantity);
+                $family = $this->classifyItemFamily($item);
+
+                $daysMap[$bizDay][$family] += $lineTotal;
+                $daysMap[$bizDay]['total'] += $lineTotal;
+            }
+        }
+
+        ksort($daysMap);
+        $days = array_values($daysMap);
+
+        $totals = [
+            'orders_count'          => array_sum(array_column($days, 'orders_count')),
+            'total'                 => array_sum(array_column($days, 'total')),
+            'nourriture'            => array_sum(array_column($days, 'nourriture')),
+            'glaces'                => array_sum(array_column($days, 'glaces')),
+            'boissons_alcoolisees'  => array_sum(array_column($days, 'boissons_alcoolisees')),
+            'boissons_sucrees'      => array_sum(array_column($days, 'boissons_sucrees')),
+            'boissons_autres'       => array_sum(array_column($days, 'boissons_autres')),
+        ];
+
+        return [
+            'from'   => $from,
+            'to'     => $to,
+            'days'   => $days,
+            'totals' => $totals,
+        ];
+    }
+
+    private function emptyBreakdownDay(string $date, string $label): array
+    {
+        return [
+            'date'                 => $date,
+            'label'                => $label,
+            'orders_count'         => 0,
+            'total'                => 0.0,
+            'nourriture'           => 0.0,
+            'glaces'               => 0.0,
+            'boissons_alcoolisees' => 0.0,
+            'boissons_sucrees'     => 0.0,
+            'boissons_autres'      => 0.0,
+        ];
+    }
+
+    private function classifyItemFamily($item): string
+    {
+        $cat = $item->product?->category;
+        $catName = mb_strtolower(trim((string) ($cat?->name ?? '')), 'UTF-8');
+        $dest = mb_strtolower(trim((string) ($cat?->destination ?? '')), 'UTF-8');
+        $prodName = mb_strtolower(trim((string) ($item->product?->name ?? $item->notes ?? '')), 'UTF-8');
+
+        // 1. Catégories explicites pour les 3 familles de boissons
+        if (str_contains($catName, 'alcool') || str_contains($catName, 'biere') || str_contains($catName, 'bière') || str_contains($catName, 'vin')) {
+            return 'boissons_alcoolisees';
+        }
+        if (str_contains($catName, 'sucr') || str_contains($catName, 'soda') || str_contains($catName, 'jus')) {
+            return 'boissons_sucrees';
+        }
+        if (str_contains($catName, 'boisson') && (str_contains($catName, 'autre') || str_contains($catName, 'eau') || str_contains($catName, 'the') || str_contains($catName, 'thé') || str_contains($catName, 'cafe') || str_contains($catName, 'café'))) {
+            return 'boissons_autres';
+        }
+
+        // 2. Détection des boissons (catégorie BOISSONS ou mots-clés produits)
+        $alcoholKeywords = ['desperados', 'heineken', 'biere', 'bière', 'vin ', 'vin rouge', 'vin blanc', 'whisky', 'vodka', 'gin', 'rhum', 'champagne', 'smirnoff', 'guinness', 'castel', 'flag', 'beaufort', 'chill', 'savana', 'cocktail', 'martini', 'baileys', 'ricard', 'pastis', 'tequila', 'hennessy', 'jack', 'moet', 'leffe', 'corona', '33 export', 'dopel', 'beninoise', 'béninoise', 'ekuo', 'alcool'];
+        $otherDrinkKeywords = ['eau', 'possotome', 'possotomè', 'awa', 'kirene', 'kirène', 'fifa', 'perrier', 'badoit', 'evian', 'volvic', 'the ', 'thé', 'cafe', 'café', 'expresso', 'cappuccino', 'latte', 'infusion', 'tisane', 'lipton', 'nescafe', 'nescafé', 'chocolat chaud'];
+        $sweetDrinkKeywords = ['coca', 'sprite', 'fanta', 'youki', 'malta', 'jus', 'bissap', 'gingembre', 'red bull', 'redbull', 'schweppes', 'tonic', 'orangina', 'limonade', 'smoothie', 'milkshake', 'pepsi', 'mirinda', '7up', 'pamplemousse', 'sucr'];
+
+        foreach ($alcoholKeywords as $kw) {
+            if (str_contains($prodName, $kw)) {
+                return 'boissons_alcoolisees';
+            }
+        }
+        foreach ($otherDrinkKeywords as $kw) {
+            if (str_contains($prodName, $kw)) {
+                return 'boissons_autres';
+            }
+        }
+        foreach ($sweetDrinkKeywords as $kw) {
+            if (str_contains($prodName, $kw)) {
+                return 'boissons_sucrees';
+            }
+        }
+
+        if (str_contains($catName, 'boisson') || str_contains($catName, 'drink')) {
+            return 'boissons_sucrees';
+        }
+
+        // 3. Glaces vs Nourriture (Cuisine)
+        if ($dest === 'bar' || str_contains($catName, 'glace') || str_contains($catName, 'glacier')) {
+            return 'glaces';
+        }
+
+        return 'nourriture';
+    }
 }

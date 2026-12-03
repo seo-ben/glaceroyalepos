@@ -249,6 +249,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('department-sales',     [Api\ReportController::class, 'departmentSales']);
         Route::get('department-sales/pdf', [Api\ReportController::class, 'departmentSalesPdf']);
         Route::get('daily-analysis/pdf',   [Api\ReportController::class, 'dailyAnalysisPdf']);
+       Route::get('daily-breakdown',      [Api\ReportController::class, 'dailyBreakdown']);
+       Route::get('daily-breakdown/pdf',  [Api\ReportController::class, 'dailyBreakdownPdf']);
         Route::get('by-waiter',        [Api\ReportController::class, 'byWaiter']);
         Route::get('by-category',      [Api\ReportController::class, 'byCategory']);
         Route::get('cash-summary',     [Api\ReportController::class, 'cashSummary']);
