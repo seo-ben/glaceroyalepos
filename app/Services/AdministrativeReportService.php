@@ -52,7 +52,14 @@ class AdministrativeReportService extends FPDF
     private function s($str)
     {
         if (is_null($str)) return '';
-        // Utilisation de utf8_decode ou mb_convert_encoding pour une meilleure compatibilité FPDF standard
+        $str = str_replace(
+            ['€', 'œ', 'Œ', '’', '‘', '“', '”', '–', '—'],
+            ['EUR', 'oe', 'OE', "'", "'", '"', '"', '-', '-'],
+            (string) $str
+        );
+        // Supprimer les emojis et symboles Unicode non supportés par ISO-8859-1
+        $str = preg_replace('/[\x{10000}-\x{10FFFF}\x{2600}-\x{27BF}\x{FE00}-\x{FE0F}\x{200D}]/u', '', $str) ?? $str;
+        $str = trim(preg_replace('/\s{2,}/', ' ', $str) ?? $str);
         return mb_convert_encoding($str, 'ISO-8859-1', 'UTF-8');
     }
 
@@ -213,7 +220,7 @@ class AdministrativeReportService extends FPDF
         // Titre
         $this->SetFillColor(240, 240, 240);
         $this->SetFont('Arial', 'B', 14);
-        
+
         $dateText = Carbon::parse($this->data['from'])->format('d/m/Y');
         if ($this->data['from'] !== $this->data['to']) {
             $dateText = "DU " . $dateText . " AU " . Carbon::parse($this->data['to'])->format('d/m/Y');
@@ -248,7 +255,7 @@ class AdministrativeReportService extends FPDF
                 $this->SetFont('Arial', 'B', 10);
                 $this->SetFillColor(245, 245, 245);
                 $this->Cell(0, 8, $this->s("CATEGORIE : " . strtoupper($currentCategory)), 0, 1, 'L', true);
-                
+
                 $this->SetFont('Arial', 'B', 9);
                 $this->Cell(100, 7, "Produit", 1, 0, 'L');
                 $this->Cell(30, 7, "Quantite", 1, 0, 'C');
@@ -318,7 +325,7 @@ class AdministrativeReportService extends FPDF
 
         $this->Cell(120, 7, $this->s("   - Recouvrements (Paiements perçus pour commandes antérieures):"), 0, 0);
         $this->Cell(70, 7, number_format($this->data['past_debts_collected'], 0, ',', ' ') . " FCFA", 0, 1, 'R');
-        
+
         // DÉTAIL DES ENCAISSEMENTS (Nouveau)
         $this->SetFont('Arial', '', 10);
         foreach ($this->data['payments'] as $p) {
@@ -330,7 +337,7 @@ class AdministrativeReportService extends FPDF
             $this->Cell(120, 6, $this->s("     > Encaissé par $lbl:"), 0, 0);
             $this->Cell(70, 6, number_format($p->total, 0, ',', ' ') . " FCFA", 0, 1, 'R');
         }
-        
+
         $this->SetTextColor(0);
 
         $this->Ln(4);
