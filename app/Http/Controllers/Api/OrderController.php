@@ -447,7 +447,7 @@ class OrderController extends Controller
 
                 $tickets = [];
                 foreach (['kitchen', 'bar', 'pizza'] as $dest) {
-                    $html = $ticketService->kitchenTicketHtml($order, $dest, $resendIds);
+                    $html = $ticketService->kitchenTicketHtml($order, $dest, $resendIds, true);
                     if ($html) {
                         $tickets[] = ['destination' => $dest, 'html' => $html];
                     }
