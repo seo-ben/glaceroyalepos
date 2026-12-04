@@ -439,11 +439,18 @@ class OrderController extends Controller
 
         if ($items->isEmpty()) {
             if ($request->boolean('resend')) {
-                $resendIds = $order->items()
-                    ->whereNotIn('status', ['cancelled'])
-                    ->when($request->item_ids, fn ($q) => $q->whereIn('id', $request->item_ids))
-                    ->pluck('id')
-                    ->toArray();
+                $resendQuery = $order->items()->whereNotIn('status', ['cancelled']);
+                if ($request->item_ids) {
+                    $resendIds = $resendQuery->whereIn('id', $request->item_ids)->pluck('id')->toArray();
+                } else {
+                    $latestSentAt = (clone $resendQuery)->whereNotNull('sent_at')->max('sent_at');
+                    if ($latestSentAt) {
+                        $cutoff = \Carbon\Carbon::parse($latestSentAt)->subSeconds(2);
+                        $resendIds = (clone $resendQuery)->where('sent_at', '>=', $cutoff)->pluck('id')->toArray();
+                    } else {
+                        $resendIds = $resendQuery->pluck('id')->toArray();
+                    }
+                }
 
                 $tickets = [];
                 foreach (['kitchen', 'bar', 'pizza'] as $dest) {
@@ -472,6 +479,8 @@ class OrderController extends Controller
             ]);
         }
 
+        $isAddition = !is_null($order->sent_to_kitchen_at);
+
         DB::transaction(function () use ($order, $items, $sentItemIds) {
             $items->each->update(['status' => 'preparing', 'sent_at' => now()]);
 
@@ -493,7 +502,7 @@ class OrderController extends Controller
         $destinations = ['kitchen', 'bar', 'pizza'];
 
         foreach ($destinations as $dest) {
-            $html = $ticketService->kitchenTicketHtml($order, $dest, $sentItemIds);
+            $html = $ticketService->kitchenTicketHtml($order, $dest, $sentItemIds, false, $isAddition);
             if ($html) {
                 $tickets[] = ['destination' => $dest, 'html' => $html];
             }

@@ -149,7 +149,7 @@ class TicketPrintService
     /**
      * Ticket de cuisine filtré par destination - NOIR & BLANC
      */
-    public function kitchenTicketHtml(Order $order, string $destination = 'kitchen', ?array $itemIds = null, bool $isResend = false): string
+    public function kitchenTicketHtml(Order $order, string $destination = 'kitchen', ?array $itemIds = null, bool $isResend = false, bool $isAddition = false): string
     {
         $order->loadMissing(['items.product.category', 'table', 'waiter']);
         $filteredItems = $order->items->whereNotIn('status', ['cancelled']);
@@ -170,8 +170,11 @@ class TicketPrintService
             ? "TABLE " . $order->table->number 
             : ($typeMap[$order->type] ?? strtoupper($order->type));
         $date = now()->format('d/m H:i');
-        $resendBanner = $isResend
-            ? "<div class='boxed' style='border: 2px solid #000; text-align: center; font-size: 16px; font-weight: bold; margin: 3px 0;'>*** REIMPRESSION ***</div>"
+        $bannerText = $isResend
+            ? '*** REIMPRESSION ***'
+            : ($isAddition ? '*** AJOUT COMMANDE ***' : '');
+        $resendBanner = $bannerText !== ''
+            ? "<div class='boxed' style='border: 2px solid #000; text-align: center; font-size: 16px; font-weight: bold; margin: 3px 0;'>{$bannerText}</div>"
             : "";
 
         return "
